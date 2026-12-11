@@ -1,0 +1,44 @@
+name: Build and Deploy Wisecow
+
+on:
+  push:
+    branches: [main]
+
+env:
+  AWS_REGION: ap-south-2
+  ECR_REPO: wisecow
+
+jobs:
+  build-and-deploy:
+    runs-on: self-hosted
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Set image name
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          REGISTRY=$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com
+          echo "REGISTRY=$REGISTRY" >> $GITHUB_ENV
+          echo "IMAGE=$REGISTRY/$ECR_REPO:${GITHUB_SHA::7}" >> $GITHUB_ENV
+
+      - name: Log in to ECR
+        run: aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $REGISTRY
+
+      - name: Build and push image
+        run: |
+          docker build -t $IMAGE .
+          docker push $IMAGE
+
+      - name: Refresh ECR pull password
+        run: |
+          kubectl create secret docker-registry ecr-secret \
+            --docker-server=$REGISTRY --docker-username=AWS \
+            --docker-password="$(aws ecr get-login-password --region $AWS_REGION)" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Deploy to Kubernetes
+        run: |
+          sed -i "s|image: .*|image: $IMAGE|" k8s/deployment.yaml
+          kubectl apply -f k8s/
+          kubectl rollout status deployment/wisecow --timeout=120s
