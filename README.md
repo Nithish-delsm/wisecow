@@ -1,15 +1,75 @@
 # Wisecow on Kubernetes
 
-A cow-wisdom web server, containerised and deployed to Kubernetes with TLS.
+Wisecow is a small web server that shows a random quote spoken by an ASCII cow. The task was to take this app and run it the way a real team would: in a container, on Kubernetes, with HTTPS, and with a pipeline that deploys it without anyone typing commands.
 
-## How it works
-- `Dockerfile` builds the image, which is stored in Amazon ECR
-- `k8s/` holds the Deployment, Service and TLS Ingress
-- `.github/workflows/deploy.yml` builds, pushes and deploys on every push to `main`
+I built everything on a single AWS EC2 server (Amazon Linux 2023) and worked on it over SSH from VS Code. Nothing was installed on my own laptop.
 
-## Run it
-https://16.113.37.149.sslip.io (self-signed certificate)
-## Proof of deployment
+**Live address:** https://16.113.37.149.sslip.io
+The certificate is self-signed, so the browser shows a "Not secure" warning. See "TLS" below for why.
+
+## How it fits together
+
+```
+git push to main
+      |
+      v
+GitHub Actions (runner on my EC2 server)
+      |-- builds the Docker image
+      |-- pushes it to Amazon ECR
+      '-- updates the Kubernetes deployment
+                |
+Browser --HTTPS--> Ingress (TLS) --> Service --> 2 Wisecow pods
+```
+
+## What's in this repo
+
+| File | What it does |
+|---|---|
+| `wisecow.sh` | The original app |
+| `Dockerfile` | Builds the image. It runs as a normal user, not root |
+| `k8s/deployment.yaml` | Runs 2 copies of the app and replaces any that crash |
+| `k8s/service.yaml` | Gives the pods one stable address inside the cluster |
+| `k8s/ingress.yaml` | Takes HTTPS traffic from outside and passes it to the service |
+| `.github/workflows/deploy.yml` | The pipeline: build, push to ECR, deploy |
+
+## The choices I made
+
+- **k3s** for Kubernetes. It is a light version of Kubernetes that suits one server, and it already includes the ingress controller (Traefik).
+- **Amazon ECR** to store images, as the task asked. The server uses an IAM role to talk to ECR, so there are no AWS keys saved anywhere.
+- **A self-hosted GitHub runner** on the same EC2 server. The cluster is on that server, so the runner can deploy to it directly without opening the Kubernetes API to the internet.
+- **Image tags use the commit ID.** Every push produces a unique image, so I can always tell which version is running.
+
+## TLS
+
+The Ingress uses a certificate stored in a Kubernetes secret (`wisecow-tls`). I made it with `openssl`, so it is self-signed. Traffic is encrypted, but browsers don't recognise the signer, which is why Chrome shows a warning. For a real production site I would use cert-manager with Let's Encrypt and a proper domain.
+
+The private key is **not** in this repo. It stays on the server, and `.gitignore` blocks `*.key`, `*.crt` and `*.pem`.
+
+## Problems I ran into and how I fixed them
+
+**1. `curl` said it couldn't connect.**
+I ran `curl localhost:4499` in a new VS Code terminal, but that terminal was PowerShell on my laptop, not the server. `localhost` means "this machine", so it looked on my laptop. I logged in to EC2 with `ssh -i` in that terminal and it worked. Lesson: check the prompt before running a command.
+
+**2. `docker push` said the repository did not exist.**
+I tried to push before creating the `wisecow` repository in ECR. After creating it, the same push worked.
+
+**3. The Ingress had empty host values.**
+I generated `ingress.yaml` with a shell variable that wasn't set at that moment, so the host fields were blank. It still worked for testing, but I filled in the real address and committed the fixed file.
+
+**4. The runner's `svc.sh` was "command not found".**
+That file only appears after `config.sh` finishes, and my first attempt failed. At the "runner group" question I typed `actions` instead of pressing Enter, so it errored. I took a fresh registration token, ran `config.sh` again, pressed Enter for the defaults, and then the service installed and showed as Idle.
+
+**5. SSH timed out, and the app's address changed.**
+After I stopped and started the instance, its public IP changed, so SSH failed and my Ingress and certificate pointed at an address that no longer existed. I attached an **Elastic IP**, which doesn't change, made a new certificate for the new address, replaced the `wisecow-tls` secret, and updated the Ingress.
+*(Edit this to match what actually fixed your SSH, for example allowing your current IP in the security group.)*
+
+**6. The Actions tab was empty.**
+The workflow file had never been pushed to GitHub, so there was nothing to run. I created `deploy.yml` from the GitHub web page, and the first run started right away.
+
+**7. The image pull password expires.**
+The password Kubernetes uses to pull from ECR is only valid for 12 hours. The pipeline refreshes that secret on every run, so deployments keep working.
+
+## Proof that it works
 
 **Images in Amazon ECR**
 
@@ -19,10 +79,33 @@ https://16.113.37.149.sslip.io (self-signed certificate)
 
 ![kubectl output](screenshots/kubectl-output.png)
 
-**App served over HTTPS**
+**The app over HTTPS**
 
 ![Browser over HTTPS](screenshots/browser-https.png)
 
-**Green CI/CD run in GitHub Actions**
+**A green pipeline run**
 
 ![Actions run](screenshots/actions-green.png)
+
+## If I did this again
+
+- Give the server an Elastic IP from the start.
+- Use a real domain and Let's Encrypt, so there is no browser warning.
+- Run the deploy step from a small GitHub-hosted job instead of a runner on the server, so a public repo never executes untrusted code on my machine.
+
+## Running it yourself
+
+Build and run locally:
+
+```bash
+docker build -t wisecow .
+docker run -p 4499:4499 wisecow
+curl http://localhost:4499
+```
+
+Deploy to a cluster:
+
+```bash
+kubectl apply -f k8s/
+```
+You'll need your own ECR image name in `k8s/deployment.yaml` and your own `wisecow-tls` secret.
