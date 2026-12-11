@@ -5,10 +5,10 @@ metadata:
 spec:
   tls:
     - hosts:
-        - 
+        - 16.113.37.149.sslip.io 
       secretName: wisecow-tls
   rules:
-    - host: 
+    - host: 16.113.37.149.sslip.io 
       http:
         paths:
           - path: /
