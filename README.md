@@ -109,3 +109,45 @@ Deploy to a cluster:
 kubectl apply -f k8s/
 ```
 You'll need your own ECR image name in `k8s/deployment.yaml` and your own `wisecow-tls` secret.
+
+## Problem Statement 2: Bash scripts
+
+I chose two of the four objectives and wrote both in Bash. They live in `scripts/`.
+
+### 1. Application health checker: `scripts/app_health_check.sh`
+Sends a request to a URL and decides if the app is UP or DOWN from the HTTP status code. Codes starting with 2 or 3 count as UP. Anything else, including no answer at all (code 000) or a timeout after 5 seconds, counts as DOWN. Each result is printed and added to `~/app_health.log`. The script exits with 0 when UP and 1 when DOWN, so other tools can use it.
+
+```bash
+./scripts/app_health_check.sh                      # checks the Wisecow address
+./scripts/app_health_check.sh https://example.com  # checks any URL
+```
+
+What I tested:
+
+| Test | Result |
+|---|---|
+| Normal Wisecow address | HTTP 200, UP |
+| A port with nothing on it | HTTP 000, DOWN |
+| Wisecow scaled to 0 pods | HTTP 503, DOWN |
+
+Note: Wisecow answers every path with a cow, so a made-up page still returns 200. That is how the app behaves, not a fault in the script.
+
+### 2. System health monitor: `scripts/system_health_check.sh`
+Checks CPU, memory, disk usage on `/`, the number of running processes, and whether Docker and k3s are running. If something goes over its limit, it prints an ALERT, saves it to `~/system_health.log`, and lists the 3 processes using the most CPU. The default limit is 80% for CPU, memory and disk, and 300 processes. You can change any limit when running it:
+
+```bash
+./scripts/system_health_check.sh
+CPU_LIMIT=50 DISK_LIMIT=70 ./scripts/system_health_check.sh
+```
+
+To read CPU usage, it reads `/proc/stat` twice, one second apart, and works out how busy the CPU was in between. For memory, it uses "available" memory, so cache that Linux can free is not counted as used.
+
+What I tested:
+
+| Test | Result |
+|---|---|
+| Normal run | All OK (CPU 10%, memory 30%, disk 55%) |
+| Limits set to 0%, 1%, 1% | ALERT for CPU, memory and disk |
+| Two busy loops running | ALERT: CPU 100%, with the loops shown as the top processes |
+
+![System health alerts](screenshots/system-health.png)
