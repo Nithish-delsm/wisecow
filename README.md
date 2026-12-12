@@ -130,6 +130,8 @@ What I tested:
 | A port with nothing on it | HTTP 000, DOWN |
 | Wisecow scaled to 0 pods | HTTP 503, DOWN |
 
+![App health check](screenshots/app-health-check.png)
+
 Note: Wisecow answers every path with a cow, so a made-up page still returns 200. That is how the app behaves, not a fault in the script.
 
 ### 2. System health monitor: `scripts/system_health_check.sh`
@@ -150,4 +152,5 @@ What I tested:
 | Limits set to 0%, 1%, 1% | ALERT for CPU, memory and disk |
 | Two busy loops running | ALERT: CPU 100%, with the loops shown as the top processes |
 
-![System health alerts](screenshots/system-health.png)
+![System health, normal run](screenshots/system-health-ok.png)
+![System health, alerts firing](screenshots/system-health-alert.png)
