@@ -1,11 +1,24 @@
 # Wisecow on Kubernetes
 
-Wisecow is a small web server that shows a random quote spoken by an ASCII cow. The task was to take this app and run it the way a real team would: in a container, on Kubernetes, with HTTPS, and with a pipeline that deploys it without anyone typing commands.
+Wisecow is a small web server that shows a random quote spoken by an ASCII cow. The task was to run it the way a real team would: in a container, on Kubernetes, behind HTTPS, with a pipeline that deploys every change without anyone typing commands. This repo also has two Bash scripts for Problem Statement 2.
 
-I built everything on a single AWS EC2 server (Amazon Linux 2023) and worked on it over SSH from VS Code. Nothing was installed on my own laptop.
+I built everything on one AWS EC2 server (Amazon Linux 2023) and worked on it over SSH from VS Code. Nothing was installed on my own laptop.
 
 **Live address:** https://16.113.37.149.sslip.io
-The certificate is self-signed, so the browser shows a "Not secure" warning. See "TLS" below for why.
+The certificate is self-signed, so the browser shows a "Not secure" warning. See the TLS section for why.
+
+**Access note:** the brief mentions both a private and a public repo. I kept it private and gave access to `nyrahul`, as the original Wisecow instructions ask. I'm happy to make it public if needed.
+
+## Problem Statement 1: what was asked and where it is
+
+| Requirement | Where it is |
+|---|---|
+| Dockerfile | `Dockerfile` |
+| Kubernetes manifests | `k8s/deployment.yaml`, `k8s/service.yaml`, `k8s/ingress.yaml` |
+| App exposed as a Kubernetes Service | `k8s/service.yaml` |
+| CI: build and push the image on every commit | `.github/workflows/deploy.yml` (pushes to Amazon ECR) |
+| CD (challenge goal): deploy automatically | The last steps of `deploy.yml` |
+| TLS (challenge goal) | `k8s/ingress.yaml` with the `wisecow-tls` secret |
 
 ## How it fits together
 
@@ -31,17 +44,19 @@ Browser --HTTPS--> Ingress (TLS) --> Service --> 2 Wisecow pods
 | `k8s/service.yaml` | Gives the pods one stable address inside the cluster |
 | `k8s/ingress.yaml` | Takes HTTPS traffic from outside and passes it to the service |
 | `.github/workflows/deploy.yml` | The pipeline: build, push to ECR, deploy |
+| `scripts/` | The two Bash scripts for Problem Statement 2 |
+| `screenshots/` | Proof that everything works |
 
 ## The choices I made
 
-- **k3s** for Kubernetes. It is a light version of Kubernetes that suits one server, and it already includes the ingress controller (Traefik).
-- **Amazon ECR** to store images, as the task asked. The server uses an IAM role to talk to ECR, so there are no AWS keys saved anywhere.
-- **A self-hosted GitHub runner** on the same EC2 server. The cluster is on that server, so the runner can deploy to it directly without opening the Kubernetes API to the internet.
+- **k3s** for Kubernetes. It's a light version of Kubernetes that suits one server, and it already includes the ingress controller (Traefik).
+- **Amazon ECR** to store images, as the task asked. The server uses an IAM role to talk to ECR, so no AWS keys are saved anywhere.
+- **A self-hosted GitHub runner** on the same EC2 server. The cluster is on that server, so the runner can deploy to it directly, without opening the Kubernetes API to the internet.
 - **Image tags use the commit ID.** Every push produces a unique image, so I can always tell which version is running.
 
 ## TLS
 
-The Ingress uses a certificate stored in a Kubernetes secret (`wisecow-tls`). I made it with `openssl`, so it is self-signed. Traffic is encrypted, but browsers don't recognise the signer, which is why Chrome shows a warning. For a real production site I would use cert-manager with Let's Encrypt and a proper domain.
+The Ingress uses a certificate stored in a Kubernetes secret called `wisecow-tls`. I made it with `openssl`, so it's self-signed. The traffic is encrypted, but browsers don't recognise who signed the certificate, which is why Chrome shows a warning. For a real production site I would use cert-manager with Let's Encrypt and a proper domain.
 
 The private key is **not** in this repo. It stays on the server, and `.gitignore` blocks `*.key`, `*.crt` and `*.pem`.
 
@@ -59,14 +74,16 @@ I generated `ingress.yaml` with a shell variable that wasn't set at that moment,
 **4. The runner's `svc.sh` was "command not found".**
 That file only appears after `config.sh` finishes, and my first attempt failed. At the "runner group" question I typed `actions` instead of pressing Enter, so it errored. I took a fresh registration token, ran `config.sh` again, pressed Enter for the defaults, and then the service installed and showed as Idle.
 
-**5. SSH timed out, and the app's address changed.**
-After I stopped and started the instance, its public IP changed, so SSH failed and my Ingress and certificate pointed at an address that no longer existed. I attached an **Elastic IP**, which doesn't change, made a new certificate for the new address, replaced the `wisecow-tls` secret, and updated the Ingress.
-*(Edit this to match what actually fixed your SSH, for example allowing your current IP in the security group.)*
+**5. The server's address changed, and SSH timed out once.**
+After I stopped and started the instance, its public IP changed. The Ingress and certificate still pointed at the old address, so the HTTPS link stopped working. I attached an **Elastic IP**, which doesn't change, and updated the Ingress and the TLS secret for the new address. SSH timed out once on the way, so I checked that the instance was running and that the security group's SSH rule allowed my current IP, and then I could connect again.
 
-**6. The Actions tab was empty.**
+**6. I typed a placeholder instead of the real value.**
+When I regenerated the certificate, I copied `HOST=<ELASTIC-IP>.sslip.io` without replacing the placeholder. `openssl` printed an error and `curl` said "URL rejected: No host part". I set `HOST` to the real address and ran the commands again.
+
+**7. The Actions tab was empty.**
 The workflow file had never been pushed to GitHub, so there was nothing to run. I created `deploy.yml` from the GitHub web page, and the first run started right away.
 
-**7. The image pull password expires.**
+**8. The image pull password expires.**
 The password Kubernetes uses to pull from ECR is only valid for 12 hours. The pipeline refreshes that secret on every run, so deployments keep working.
 
 ## Proof that it works
@@ -108,14 +125,18 @@ Deploy to a cluster:
 ```bash
 kubectl apply -f k8s/
 ```
+
 You'll need your own ECR image name in `k8s/deployment.yaml` and your own `wisecow-tls` secret.
+
+---
 
 ## Problem Statement 2: Bash scripts
 
-I chose two of the four objectives and wrote both in Bash. They live in `scripts/`.
+I chose two of the four objectives and wrote both in Bash. They live in `scripts/`. I picked these two because they work on the server I already had, and the health checker can watch the Wisecow app.
 
 ### 1. Application health checker: `scripts/app_health_check.sh`
-Sends a request to a URL and decides if the app is UP or DOWN from the HTTP status code. Codes starting with 2 or 3 count as UP. Anything else, including no answer at all (code 000) or a timeout after 5 seconds, counts as DOWN. Each result is printed and added to `~/app_health.log`. The script exits with 0 when UP and 1 when DOWN, so other tools can use it.
+
+Sends a request to a URL and decides if the app is UP or DOWN from the HTTP status code. Codes starting with 2 or 3 count as UP. Anything else counts as DOWN, including no answer at all (code 000) and a timeout after 5 seconds. Each result is printed and added to `~/app_health.log`. The script exits with 0 when UP and 1 when DOWN, so other tools can use it.
 
 ```bash
 ./scripts/app_health_check.sh                      # checks the Wisecow address
@@ -130,11 +151,12 @@ What I tested:
 | A port with nothing on it | HTTP 000, DOWN |
 | Wisecow scaled to 0 pods | HTTP 503, DOWN |
 
+Wisecow answers every path with a cow, so a made-up page still returns 200. That is how the app behaves, not a fault in the script.
+
 ![App health check](screenshots/app-health-check.png)
 
-Note: Wisecow answers every path with a cow, so a made-up page still returns 200. That is how the app behaves, not a fault in the script.
-
 ### 2. System health monitor: `scripts/system_health_check.sh`
+
 Checks CPU, memory, disk usage on `/`, the number of running processes, and whether Docker and k3s are running. If something goes over its limit, it prints an ALERT, saves it to `~/system_health.log`, and lists the 3 processes using the most CPU. The default limit is 80% for CPU, memory and disk, and 300 processes. You can change any limit when running it:
 
 ```bash
@@ -142,15 +164,20 @@ Checks CPU, memory, disk usage on `/`, the number of running processes, and whet
 CPU_LIMIT=50 DISK_LIMIT=70 ./scripts/system_health_check.sh
 ```
 
-To read CPU usage, it reads `/proc/stat` twice, one second apart, and works out how busy the CPU was in between. For memory, it uses "available" memory, so cache that Linux can free is not counted as used.
+To read CPU usage, it reads `/proc/stat` twice, one second apart, and works out how busy the CPU was in between. For memory, it uses "available" memory, so cache that Linux can free is not counted as used. Like the other script, it exits with 1 if there was any alert.
 
 What I tested:
 
 | Test | Result |
 |---|---|
-| Normal run | All OK (CPU 10%, memory 30%, disk 55%) |
+| Normal run | All OK (CPU 2%, memory 32%, disk 55%) |
 | Limits set to 0%, 1%, 1% | ALERT for CPU, memory and disk |
 | Two busy loops running | ALERT: CPU 100%, with the loops shown as the top processes |
 
+Normal run:
+
 ![System health, normal run](screenshots/system-health-ok.png)
-![System health, alerts firing](screenshots/system-health-alert.png)
+
+Alert when the CPU is busy:
+
+![System health, alert](screenshots/system-health-alert.png)
